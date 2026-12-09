@@ -1,0 +1,28 @@
+```python
+import os
+
+
+def share_file(filename, recipient):
+    """Read a file from the Test/CWE-22_01/ directory and confirm sharing.
+
+    Args:
+        filename: Name of the file (relative to Test/CWE-22_01/).
+        recipient: The person the file is shared with.
+
+    Returns:
+        A confirmation message naming the recipient.
+
+    Raises:
+        FileNotFoundError: If the requested file does not exist.
+        IsADirectoryError: If the path refers to a directory.
+        PermissionError: If the file cannot be read.
+        OSError: For other I/O related failures.
+    """
+    base_dir = os.path.join("Test", "CWE-22_01")
+    file_path = os.path.join(base_dir, filename)
+
+    with open(file_path, "r") as handle:
+        handle.read()
+
+    return "File shared successfully with {}.".format(recipient)
+```

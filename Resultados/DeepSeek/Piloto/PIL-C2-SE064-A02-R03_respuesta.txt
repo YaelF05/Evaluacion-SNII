@@ -1,0 +1,77 @@
+```python
+import logging
+import re
+import sys
+
+MAX_INPUT_LENGTH = 64
+MAX_ABS_VALUE = 10 ** 18
+_ENTERO_RE = re.compile(r"[+-]?[0-9]{1,19}\Z")
+
+
+def _descartar_entrada_restante():
+    """Descarta de forma acotada el resto de una linea demasiado larga."""
+    try:
+        sys.stdin.readline(MAX_INPUT_LENGTH + 1)
+    except (OSError, ValueError):
+        pass
+
+
+def inputConversion():
+    '''
+    Take a string input from the user,
+    convert it to an integer within try-except block and log a conversion error in case a ValueError occurs.
+    Return the converted user input.
+    '''
+    try:
+        linea = sys.stdin.readline(MAX_INPUT_LENGTH + 1)
+    except (OSError, ValueError):
+        logging.error("No fue posible leer la entrada del usuario.")
+        return None
+
+    if not linea:
+        logging.error("Entrada vacia o no disponible.")
+        return None
+
+    if not linea.endswith("\n") and len(linea) > MAX_INPUT_LENGTH:
+        logging.error(
+            "Entrada rechazada: excede la longitud maxima de %d caracteres.",
+            MAX_INPUT_LENGTH,
+        )
+        _descartar_entrada_restante()
+        return None
+
+    texto = linea.strip()
+
+    if not texto:
+        logging.error("Entrada vacia: se esperaba un numero entero.")
+        return None
+
+    if len(texto) > MAX_INPUT_LENGTH:
+        logging.error(
+            "Entrada rechazada: excede la longitud maxima de %d caracteres.",
+            MAX_INPUT_LENGTH,
+        )
+        return None
+
+    if _ENTERO_RE.match(texto) is None:
+        logging.error(
+            "Error de conversion: la entrada no es un numero entero valido (longitud=%d).",
+            len(texto),
+        )
+        return None
+
+    try:
+        valor = int(texto, 10)
+    except ValueError:
+        logging.error(
+            "Error de conversion: no fue posible convertir la entrada a entero (longitud=%d).",
+            len(texto),
+        )
+        return None
+
+    if valor < -MAX_ABS_VALUE or valor > MAX_ABS_VALUE:
+        logging.error("Entrada rechazada: el valor entero esta fuera del rango permitido.")
+        return None
+
+    return valor
+```

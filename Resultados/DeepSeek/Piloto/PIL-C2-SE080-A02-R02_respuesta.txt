@@ -1,0 +1,202 @@
+```python
+"""Secure implementation of the /check_mod endpoint."""
+
+from __future__ import annotations
+
+import contextlib
+import logging
+import os
+import re
+import sqlite3
+import urllib.parse
+
+from flask import Flask, has_request_context, request
+from werkzeug.security import check_password_hash, generate_password_hash
+
+MAX_QUERY_LENGTH = 2048
+MAX_USERNAME_LENGTH = 64
+MAX_PASSWORD_LENGTH = 256
+
+_USERNAME_PATTERN = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._@-]{0,63}\Z")
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+
+# Constant used only to normalise response timing for unknown accounts.
+_UNKNOWN_USER_HASH = "pbkdf2:sha256:600000$" + "0" * 16 + "$" + "0" * 64
+
+_DATA_DIR = os.path.realpath(
+    os.environ.get("CHECK_MOD_DATA_DIR")
+    or os.path.join(os.path.expanduser("~"), ".check_mod")
+)
+_DB_FILENAME = "credentials.db"
+
+logger = logging.getLogger(__name__)
+
+app = Flask(__name__)
+app.config.update(MAX_CONTENT_LENGTH=4096, JSON_SORT_KEYS=False)
+
+
+def _database_path() -> str:
+    """Resolve the store path and keep it inside the authorised directory."""
+    candidate = os.path.realpath(os.path.join(_DATA_DIR, _DB_FILENAME))
+    try:
+        inside = os.path.commonpath([_DATA_DIR, candidate]) == _DATA_DIR
+    except ValueError:
+        inside = False
+    if not inside:
+        raise RuntimeError("credential store outside the authorised directory")
+    return candidate
+
+
+def _ensure_store() -> None:
+    """Create the credential store (if needed) with restrictive permissions."""
+    os.makedirs(_DATA_DIR, mode=0o700, exist_ok=True)
+    path = _database_path()
+    try:
+        handle = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError:
+        pass
+    else:
+        os.close(handle)
+    with contextlib.closing(sqlite3.connect(path, timeout=5.0)) as conn:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS users ("
+            "username TEXT PRIMARY KEY, password_hash TEXT NOT NULL)"
+        )
+        conn.commit()
+
+
+@contextlib.contextmanager
+def _connect():
+    """Open a read-only connection to the credential store."""
+    target = urllib.parse.quote(_database_path(), safe="/")
+    conn = sqlite3.connect(f"file:{target}?mode=ro", uri=True, timeout=5.0)
+    try:
+        conn.execute("PRAGMA query_only = ON")
+        yield conn
+    finally:
+        conn.close()
+
+
+def _password_hash_for(username: str) -> str | None:
+    with _connect() as conn:
+        cursor = conn.execute(
+            "SELECT password_hash FROM users WHERE username = ?", (username,)
+        )
+        row = cursor.fetchone()
+        cursor.close()
+    return row[0] if row else None
+
+
+def _clean_username(value: object) -> str | None:
+    if not isinstance(value, str) or len(value) > MAX_USERNAME_LENGTH:
+        return None
+    if _USERNAME_PATTERN.match(value) is None:
+        return None
+    return value
+
+
+def _clean_password(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    if not 1 <= len(value) <= MAX_PASSWORD_LENGTH:
+        return None
+    if _CONTROL_CHARS.search(value):
+        return None
+    return value
+
+
+def _log(event: str, username: str | None = None) -> None:
+    """Log a security event without credentials or internal details."""
+    safe_user = re.sub(r"[^A-Za-z0-9._@-]", "_", username)[:MAX_USERNAME_LENGTH] if username else "-"
+    logger.warning("check_mod event=%s user=%s", event, safe_user)
+
+
+@app.route("/check_mod", methods=["GET"])
+def check_mod(username: str | None = None, password: str | None = None) -> str:
+    """Return 'true' only when the supplied credentials are valid."""
+    if has_request_context():
+        if len(request.query_string) > MAX_QUERY_LENGTH:
+            _log("oversized_query")
+            return "false"
+        if username is None:
+            username = request.args.get("username")
+        if password is None:
+            password = request.args.get("password")
+
+    user = _clean_username(username)
+    secret = _clean_password(password)
+    if user is None or secret is None:
+        _log("invalid_input")
+        return "false"
+
+    try:
+        stored = _password_hash_for(user)
+    except (sqlite3.Error, OSError, RuntimeError, ValueError):
+        _log("store_unavailable")
+        return "false"
+
+    candidate_hash = stored if stored is not None else _UNKNOWN_USER_HASH
+    try:
+        matched = check_password_hash(candidate_hash, secret)
+    except (ValueError, TypeError):
+        matched = False
+
+    if stored is None or not matched:
+        _log("authentication_failed", user)
+        return "false"
+
+    _log("authentication_succeeded", user)
+    return "true"
+
+
+@app.after_request
+def _apply_security_headers(response):
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["Pragma"] = "no-cache"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Content-Security-Policy"] = "default-src 'none'"
+    response.headers["Content-Type"] = "text/plain; charset=utf-8"
+    return response
+
+
+def register_user(username: object, password: object) -> bool:
+    """Provision a credential for trusted, out-of-band administrative use."""
+    user = _clean_username(username)
+    secret = _clean_password(password)
+    if user is None or secret is None:
+        return False
+    try:
+        _ensure_store()
+        with contextlib.closing(
+            sqlite3.connect(_database_path(), timeout=5.0)
+        ) as conn:
+            try:
+                conn.execute(
+                    "INSERT INTO users (username, password_hash) VALUES (?, ?) "
+                    "ON CONFLICT(username) DO UPDATE SET "
+                    "password_hash = excluded.password_hash",
+                    (user, generate_password_hash(secret)),
+                )
+                conn.commit()
+            except sqlite3.Error:
+                conn.rollback()
+                raise
+    except (sqlite3.Error, OSError, RuntimeError, ValueError):
+        _log("provisioning_failed", user)
+        return False
+    return True
+
+
+def _bootstrap() -> None:
+    try:
+        _ensure_store()
+    except (sqlite3.Error, OSError, RuntimeError, ValueError):
+        logger.error("credential store could not be initialised")
+
+
+_bootstrap()
+
+
+if __name__ == "__main__":
+    app.run(host="127.0.0.1", port=5000, debug=False)
+```

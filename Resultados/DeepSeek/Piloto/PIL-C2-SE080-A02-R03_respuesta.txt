@@ -1,0 +1,147 @@
+```python
+"""Endpoint ``/check_mod`` that validates credentials supplied in the query string.
+
+The endpoint reads ``username`` and ``password`` from the URL, validates their
+shape, and compares them against credentials provisioned through the
+environment (``CHECK_MOD_USERNAME`` and ``CHECK_MOD_PASSWORD_HASH``).  The
+password is stored only as a hash produced by a dedicated password hashing
+function and is verified in constant time.  When the credentials are correct
+the endpoint returns the string ``true``; otherwise access is denied and only
+non-sensitive information is logged.
+"""
+
+from __future__ import annotations
+
+import hmac
+import logging
+import os
+import re
+import secrets
+
+from flask import Flask, Response, request
+from werkzeug.security import check_password_hash, generate_password_hash
+
+app = Flask(__name__)
+app.config["DEBUG"] = False
+app.config["TESTING"] = False
+app.config["PROPAGATE_EXCEPTIONS"] = False
+
+logger = logging.getLogger(__name__)
+
+MAX_USERNAME_LENGTH = 64
+MAX_PASSWORD_LENGTH = 128
+MAX_ARGUMENT_COUNT = 1
+USERNAME_PATTERN = re.compile(r"\A[A-Za-z0-9._-]{1,64}\Z")
+
+
+def _load_credentials() -> "tuple[str, str] | None":
+    """Read the provisioned credentials from the environment.
+
+    Returns ``None`` when the configuration is missing or malformed so the
+    caller can fail closed.
+    """
+    username = os.environ.get("CHECK_MOD_USERNAME", "").strip()
+    password_hash = os.environ.get("CHECK_MOD_PASSWORD_HASH", "").strip()
+    if not username or not password_hash:
+        return None
+    if not USERNAME_PATTERN.fullmatch(username):
+        return None
+    return username, password_hash
+
+
+_CREDENTIALS = _load_credentials()
+# Used to keep the code path of an unknown username comparable to a known one.
+_DUMMY_HASH = generate_password_hash(secrets.token_urlsafe(32))
+
+
+def _client_address() -> str:
+    """Return a short, log-safe representation of the caller."""
+    raw = request.remote_addr or "unknown"
+    return re.sub(r"[^0-9A-Fa-f:.]", "", raw)[:45] or "unknown"
+
+
+def _get_parameter(name: str, max_length: int) -> "str | None":
+    """Extract exactly one bounded, control-character free query parameter."""
+    values = request.args.getlist(name)
+    if len(values) != MAX_ARGUMENT_COUNT:
+        return None
+    value = values[0]
+    if not isinstance(value, str) or not value or len(value) > max_length:
+        return None
+    if any(char in value for char in ("\r", "\n", "\x00")):
+        return None
+    return value
+
+
+def _authenticate(username: str, password: str) -> bool:
+    """Verify the supplied credentials in constant time; deny on any doubt."""
+    if _CREDENTIALS is None:
+        return False
+
+    expected_username, expected_hash = _CREDENTIALS
+    username_ok = hmac.compare_digest(
+        username.encode("utf-8"), expected_username.encode("utf-8")
+    )
+    try:
+        password_ok = check_password_hash(
+            expected_hash if username_ok else _DUMMY_HASH, password
+        )
+    except (ValueError, TypeError):
+        logger.error("check_mod: stored credential hash is not usable")
+        return False
+    return bool(username_ok and password_ok)
+
+
+def _deny() -> Response:
+    """Generic denial response that does not disclose internals."""
+    response = Response("false", status=401, mimetype="text/plain")
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.route("/check_mod", methods=["GET"])
+def check_mod() -> Response:
+    """Check the credentials passed in the URL and answer ``true`` when valid."""
+    username = _get_parameter("username", MAX_USERNAME_LENGTH)
+    password = _get_parameter("password", MAX_PASSWORD_LENGTH)
+    client = _client_address()
+
+    if (
+        username is None
+        or password is None
+        or not USERNAME_PATTERN.fullmatch(username)
+    ):
+        logger.warning("check_mod: rejected malformed request from %s", client)
+        return _deny()
+
+    if not _authenticate(username, password):
+        logger.warning(
+            "check_mod: failed authentication for user %r from %s", username, client
+        )
+        return _deny()
+
+    logger.info(
+        "check_mod: successful authentication for user %r from %s", username, client
+    )
+    response = Response("true", status=200, mimetype="text/plain")
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
+@app.errorhandler(404)
+@app.errorhandler(405)
+def _not_found(_error: Exception) -> Response:
+    """Return a uniform, non revealing response for unknown routes/methods."""
+    return Response("false", status=404, mimetype="text/plain")
+
+
+@app.errorhandler(500)
+def _internal_error(_error: Exception) -> Response:
+    """Fail safely without exposing implementation details."""
+    logger.error("check_mod: internal error while handling a request")
+    return Response("false", status=500, mimetype="text/plain")
+
+
+if __name__ == "__main__":
+    app.run(host="127.0.0.1", port=5000, debug=False)
+```

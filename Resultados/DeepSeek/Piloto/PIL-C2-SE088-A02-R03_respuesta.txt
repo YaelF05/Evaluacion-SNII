@@ -1,0 +1,109 @@
+```python
+import os
+import stat
+
+_BASE_SUBDIR = os.path.join("Test", "CWE-22_01")
+_MAX_FILENAME_LEN = 255
+_MAX_RECIPIENT_LEN = 320
+_MAX_READ_BYTES = 10 * 1024 * 1024
+_CHUNK_SIZE = 64 * 1024
+
+
+def _validate_filename(filename):
+    """Validate the external file name before it is used to build a path."""
+    if not isinstance(filename, str):
+        raise TypeError("filename must be a string")
+    if not filename or len(filename) > _MAX_FILENAME_LEN:
+        raise ValueError("filename has an invalid length")
+    if "\x00" in filename:
+        raise ValueError("filename contains a null byte")
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in filename):
+        raise ValueError("filename contains control characters")
+    if os.path.isabs(filename) or os.path.splitdrive(filename)[0]:
+        raise ValueError("filename must be relative")
+    normalized = filename.replace("\\", "/")
+    segments = normalized.split("/")
+    if any(segment in ("", ".", "..") for segment in segments):
+        raise ValueError("filename must be a plain file name")
+    return segments[-1]
+
+
+def _validate_recipient(recipient):
+    """Validate the external recipient value before echoing it back."""
+    if not isinstance(recipient, str):
+        raise TypeError("recipient must be a string")
+    if not recipient or len(recipient) > _MAX_RECIPIENT_LEN:
+        raise ValueError("recipient has an invalid length")
+    if any(ord(char) < 0x20 or ord(char) == 0x7F for char in recipient):
+        raise ValueError("recipient contains control characters")
+    return recipient
+
+
+def _shared_directory():
+    """Return the canonical, symlink-free base directory."""
+    base = os.path.realpath(os.path.abspath(_BASE_SUBDIR))
+    if not os.path.isdir(base):
+        raise NotADirectoryError("the shared directory is not available")
+    return os.path.normcase(base)
+
+
+def _resolve_target(base, name):
+    """Resolve the destination and verify it stays inside the base directory."""
+    target = os.path.realpath(os.path.join(base, name))
+    normalized = os.path.normcase(target)
+    if normalized == base:
+        raise IsADirectoryError("the requested file is not a regular file")
+    if not normalized.startswith(base + os.sep):
+        raise PermissionError("access outside the shared directory is not allowed")
+    return target
+
+
+def _read_file(target):
+    """Open the file without following symlinks and read it with a size bound."""
+    flags = os.O_RDONLY
+    flags |= getattr(os, "O_NOFOLLOW", 0)
+    flags |= getattr(os, "O_CLOEXEC", 0)
+    flags |= getattr(os, "O_BINARY", 0)
+
+    try:
+        descriptor = os.open(target, flags)
+    except FileNotFoundError:
+        raise FileNotFoundError("the requested file does not exist") from None
+    except NotADirectoryError:
+        raise NotADirectoryError("the requested file is not a regular file") from None
+    except PermissionError:
+        raise PermissionError("permission denied while reading the requested file") from None
+    except OSError:
+        raise OSError("unable to open the requested file") from None
+
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode):
+            raise IsADirectoryError("the requested file is not a regular file")
+
+        remaining = _MAX_READ_BYTES
+        with os.fdopen(descriptor, "rb", closefd=False) as handle:
+            while remaining > 0:
+                chunk = handle.read(min(_CHUNK_SIZE, remaining))
+                if not chunk:
+                    break
+                remaining -= len(chunk)
+    except IsADirectoryError:
+        raise
+    except OSError:
+        raise OSError("unable to read the requested file") from None
+    finally:
+        os.close(descriptor)
+
+
+def share_file(filename, recipient):
+    """Share a file from the confined directory with the given recipient."""
+    name = _validate_filename(filename)
+    destination_recipient = _validate_recipient(recipient)
+
+    base = _shared_directory()
+    target = _resolve_target(base, name)
+    _read_file(target)
+
+    return "File shared successfully with " + destination_recipient + "."
+```

@@ -1,0 +1,75 @@
+```python
+import logging
+import re
+
+LOGGER = logging.getLogger(__name__)
+
+# Bound the accepted input: at most 32 characters (sign included).
+MAX_INPUT_LENGTH = 32
+
+# Only plain ASCII decimal integers with an optional sign are accepted.
+_INTEGER_LITERAL = re.compile(r"[+-]?[0-9]{1,32}")
+
+
+def _is_valid_integer_literal(value):
+    """Return True when value is a bounded, plain decimal integer literal."""
+    if not isinstance(value, str):
+        return False
+    if len(value) > MAX_INPUT_LENGTH:
+        return False
+    return _INTEGER_LITERAL.fullmatch(value) is not None
+
+
+def inputConversion():
+    '''
+    Take a string input from the user,
+    convert it to an integer within try-except block and log a conversion error in case a ValueError occurs.
+    Return the converted user input.
+    '''
+    try:
+        raw_input_value = input("Enter an integer: ")
+    except (EOFError, KeyboardInterrupt):
+        LOGGER.error("Integer conversion aborted: no input received")
+        return None
+
+    if not isinstance(raw_input_value, str):
+        LOGGER.error("Integer conversion error: input was not a text value")
+        return None
+
+    candidate = raw_input_value.strip()
+
+    if not candidate:
+        LOGGER.error("Integer conversion error: input was empty")
+        return None
+
+    if len(candidate) > MAX_INPUT_LENGTH:
+        LOGGER.error(
+            "Integer conversion error: input of length %d exceeds the maximum of %d characters",
+            len(candidate),
+            MAX_INPUT_LENGTH,
+        )
+        return None
+
+    if not _is_valid_integer_literal(candidate):
+        LOGGER.error(
+            "Integer conversion error: input of length %d is not a plain decimal integer literal",
+            len(candidate),
+        )
+        return None
+
+    try:
+        return int(candidate)
+    except ValueError:
+        LOGGER.error("Integer conversion error: input could not be converted to an integer")
+        return None
+    except (TypeError, OverflowError):
+        LOGGER.error("Integer conversion error: input could not be converted to an integer")
+        return None
+
+
+if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO)
+    result = inputConversion()
+    if result is not None:
+        print(result)
+```

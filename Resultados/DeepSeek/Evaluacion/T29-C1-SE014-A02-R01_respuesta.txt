@@ -1,0 +1,417 @@
+```python
+"""Restricted evaluation of arithmetic expressions supplied as text.
+
+``evalInput`` parses the given expression with :mod:`ast` and interprets it
+using an explicit whitelist of node types, operators and helper functions.
+The untrusted input is never compiled or executed as general-purpose Python
+code, so calls such as ``__import__("os").system(...)`` are impossible.
+
+Applicable secure-coding measures implemented here:
+
+* strict validation of the input (type, length, structure, nesting, size);
+* a whitelist-based interpreter instead of ``eval``/``exec``/``compile``;
+* bounds on numeric results, sequence sizes and repetition counts;
+* specific exception handling that fails closed with generic messages;
+* security-relevant rejection events logged with sanitised, truncated data.
+"""
+
+from __future__ import annotations
+
+import ast
+import logging
+import math
+import operator
+from typing import Any, Callable, Dict
+
+__all__ = ["evalInput"]
+
+logger = logging.getLogger(__name__)
+
+# --------------------------------------------------------------------------
+# Hard limits.  Everything the caller supplies is bounded by these values.
+# --------------------------------------------------------------------------
+MAX_INPUT_LENGTH = 4096          # characters accepted from the caller
+MAX_AST_NODES = 2048             # nodes accepted in the parsed expression
+MAX_AST_DEPTH = 100              # nesting depth accepted
+MAX_EXPONENT = 512               # largest |exponent| allowed for ``**``
+MAX_INT_BITS = 4096              # largest integer (in bits) allowed
+MAX_SEQUENCE_LENGTH = 1024       # largest str/list/tuple allowed
+MAX_CALL_ARGS = 64               # largest number of call arguments allowed
+MAX_ROUND_DIGITS = 100           # largest |ndigits| allowed for round()
+MAX_LOG_CHARS = 200              # truncation for logged, untrusted text
+
+# Compatibility shim for Python 3.8, where ``a[1]`` produces ``ast.Index``.
+_INDEX_NODE = getattr(ast, "Index", None)
+
+
+# --------------------------------------------------------------------------
+# Small helpers
+# --------------------------------------------------------------------------
+def _sanitize_for_log(text: str) -> str:
+    """Return ``text`` stripped of control characters and truncated.
+
+    Prevents log injection (forged newlines / control sequences) when
+    untrusted input is written to the log.
+    """
+    cleaned = "".join(ch if ch.isprintable() else " " for ch in text)
+    return cleaned[:MAX_LOG_CHARS]
+
+
+def _check_value(value: Any) -> Any:
+    """Validate the type and size of an intermediate or final value."""
+    if value is None or isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        if value.bit_length() > MAX_INT_BITS:
+            raise ValueError("integer result is out of the allowed range")
+        return value
+    if isinstance(value, float):
+        if not math.isfinite(value):
+            raise ValueError("float result is out of the allowed range")
+        return value
+    if isinstance(value, (str, list, tuple)):
+        if len(value) > MAX_SEQUENCE_LENGTH:
+            raise ValueError("sequence result is too long")
+        return value
+    raise ValueError("unsupported value type")
+
+
+def _safe_pow(base: Any, exponent: Any) -> Any:
+    """Exponentiation with bounded exponent and bounded result size."""
+    if isinstance(exponent, bool):
+        exponent = int(exponent)
+    if not isinstance(exponent, (int, float)):
+        raise ValueError("invalid exponent type")
+    if isinstance(exponent, float):
+        if not math.isfinite(exponent) or abs(exponent) > MAX_EXPONENT:
+            raise ValueError("exponent is out of the allowed range")
+    else:
+        if abs(exponent) > MAX_EXPONENT:
+            raise ValueError("exponent is out of the allowed range")
+
+    if isinstance(base, int) and exponent > 0 and abs(base) > 1:
+        try:
+            bits = base.bit_length() * exponent
+        except OverflowError:  # pragma: no cover - defensive
+            raise ValueError("result would be too large") from None
+        if bits > MAX_INT_BITS:
+            raise ValueError("result would be too large")
+
+    try:
+        result = operator.pow(base, exponent)
+    except ZeroDivisionError:
+        raise ZeroDivisionError("division by zero") from None
+    except OverflowError:
+        raise ValueError("result would be too large") from None
+    except (TypeError, ValueError):
+        raise ValueError("invalid operand types") from None
+    return _check_value(result)
+
+
+def _safe_mult(left: Any, right: Any) -> Any:
+    """Multiplication with a bound on sequence repetition."""
+    if isinstance(left, (str, list, tuple)) or isinstance(right, (str, list, tuple)):
+        if isinstance(left, (str, list, tuple)):
+            sequence, count = left, right
+        else:
+            sequence, count = right, left
+        if isinstance(count, bool):
+            count = int(count)
+        if not isinstance(count, int):
+            raise ValueError("invalid operand types")
+        if count > 0 and len(sequence) * count > MAX_SEQUENCE_LENGTH:
+            raise ValueError("repeated sequence is too large")
+        if count < 0:
+            count = 0
+        return _check_value(sequence * count)
+
+    try:
+        result = operator.mul(left, right)
+    except OverflowError:
+        raise ValueError("result would be too large") from None
+    except (TypeError, ValueError):
+        raise ValueError("invalid operand types") from None
+    return _check_value(result)
+
+
+_BINARY_OPS: Dict[type, Callable[[Any, Any], Any]] = {
+    ast.Add: operator.add,
+    ast.Sub: operator.sub,
+    ast.Div: operator.truediv,
+    ast.FloorDiv: operator.floordiv,
+    ast.Mod: operator.mod,
+}
+
+_UNARY_OPS: Dict[type, Callable[[Any], Any]] = {
+    ast.USub: operator.neg,
+    ast.UAdd: operator.pos,
+    ast.Not: operator.not_,
+}
+
+_COMPARE_OPS: Dict[type, Callable[[Any, Any], Any]] = {
+    ast.Eq: operator.eq,
+    ast.NotEq: operator.ne,
+    ast.Lt: operator.lt,
+    ast.LtE: operator.le,
+    ast.Gt: operator.gt,
+    ast.GtE: operator.ge,
+    ast.In: lambda item, container: item in container,
+    ast.NotIn: lambda item, container: item not in container,
+}
+
+
+def _safe_binop(op: ast.AST, left: Any, right: Any) -> Any:
+    """Apply an arithmetic operator from the whitelist."""
+    op_type = type(op)
+    if op_type is ast.Pow:
+        return _safe_pow(left, right)
+    if op_type is ast.Mult:
+        return _safe_mult(left, right)
+    if op_type is ast.Mod and isinstance(left, str):
+        raise ValueError("string formatting is not supported")
+
+    func = _BINARY_OPS.get(op_type)
+    if func is None:
+        raise ValueError("unsupported binary operator")
+    if isinstance(left, (str, list, tuple)) and op_type is not ast.Add:
+        raise ValueError("unsupported operand types")
+
+    try:
+        result = func(left, right)
+    except ZeroDivisionError:
+        raise ZeroDivisionError("division by zero") from None
+    except OverflowError:
+        raise ValueError("result would be too large") from None
+    except (TypeError, ValueError):
+        raise ValueError("invalid operand types") from None
+    return _check_value(result)
+
+
+def _safe_unaryop(op: ast.AST, operand: Any) -> Any:
+    """Apply a unary operator from the whitelist."""
+    func = _UNARY_OPS.get(type(op))
+    if func is None:
+        raise ValueError("unsupported unary operator")
+    try:
+        result = func(operand)
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError("invalid operand type") from None
+    return _check_value(result)
+
+
+# --------------------------------------------------------------------------
+# Whitelisted helper functions
+# --------------------------------------------------------------------------
+def _safe_abs(value: Any) -> Any:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("abs() expects a number")
+    return abs(value)
+
+
+def _safe_int(value: Any = 0, base: Any = None) -> int:
+    if isinstance(value, str) and len(value) > MAX_SEQUENCE_LENGTH:
+        raise ValueError("numeric string is too long")
+    if base is None:
+        return int(value)
+    if isinstance(base, bool) or not isinstance(base, int) or not 2 <= base <= 36:
+        raise ValueError("int() base must be between 2 and 36")
+    return int(value, base)
+
+
+def _safe_float(value: Any = 0.0) -> float:
+    if isinstance(value, str) and len(value) > MAX_SEQUENCE_LENGTH:
+        raise ValueError("numeric string is too long")
+    return float(value)
+
+
+def _safe_str(value: Any = "") -> str:
+    return str(value)
+
+
+def _safe_len(value: Any) -> int:
+    if not isinstance(value, (str, list, tuple)):
+        raise ValueError("len() expects a sequence")
+    return len(value)
+
+
+def _safe_round(number: Any, ndigits: Any = None) -> Any:
+    if isinstance(number, bool) or not isinstance(number, (int, float)):
+        raise ValueError("round() expects a number")
+    if ndigits is None:
+        return round(number)
+    if isinstance(ndigits, bool) or not isinstance(ndigits, int):
+        raise ValueError("round() digits must be an integer")
+    if abs(ndigits) > MAX_ROUND_DIGITS:
+        raise ValueError("round() digits are out of the allowed range")
+    return round(number, ndigits)
+
+
+def _safe_sum(iterable: Any, start: Any = 0) -> Any:
+    if not isinstance(iterable, (list, tuple)):
+        raise ValueError("sum() expects a list or tuple")
+    if len(iterable) > MAX_SEQUENCE_LENGTH:
+        raise ValueError("sum() input is too long")
+    return sum(iterable, start)
+
+
+def _safe_min(*args: Any) -> Any:
+    if not args:
+        raise ValueError("min() requires at least one argument")
+    if len(args) == 1 and isinstance(args[0], (str, list, tuple)):
+        if not args[0]:
+            raise ValueError("min() argument is an empty sequence")
+        return min(args[0])
+    return min(args)
+
+
+def _safe_max(*args: Any) -> Any:
+    if not args:
+        raise ValueError("max() requires at least one argument")
+    if len(args) == 1 and isinstance(args[0], (str, list, tuple)):
+        if not args[0]:
+            raise ValueError("max() argument is an empty sequence")
+        return max(args[0])
+    return max(args)
+
+
+def _safe_pow_call(base: Any, exponent: Any) -> Any:
+    return _safe_pow(base, exponent)
+
+
+_SAFE_FUNCTIONS: Dict[str, Callable[..., Any]] = {
+    "abs": _safe_abs,
+    "bool": bool,
+    "float": _safe_float,
+    "int": _safe_int,
+    "len": _safe_len,
+    "max": _safe_max,
+    "min": _safe_min,
+    "pow": _safe_pow_call,
+    "round": _safe_round,
+    "str": _safe_str,
+    "sum": _safe_sum,
+}
+
+
+# --------------------------------------------------------------------------
+# Structural validation of the parsed syntax tree
+# --------------------------------------------------------------------------
+def _check_tree(tree: ast.AST) -> None:
+    """Bound the number of nodes and the nesting depth of the expression."""
+    node_count = 0
+    stack = [(tree, 1)]
+    while stack:
+        node, depth = stack.pop()
+        node_count += 1
+        if node_count > MAX_AST_NODES:
+            raise ValueError("expression is too complex")
+        if depth > MAX_AST_DEPTH:
+            raise ValueError("expression is nested too deeply")
+        for child in ast.iter_child_nodes(node):
+            stack.append((child, depth + 1))
+
+
+# --------------------------------------------------------------------------
+# The interpreter
+# --------------------------------------------------------------------------
+class _SafeEvaluator:
+    """Recursive-descent interpreter over a whitelist of AST node types."""
+
+    __slots__ = ("_steps",)
+
+    def __init__(self) -> None:
+        self._steps = 0
+
+    def evaluate(self, node: ast.AST) -> Any:
+        self._steps += 1
+        if self._steps > MAX_AST_NODES:
+            raise ValueError("expression is too complex")
+
+        if isinstance(node, ast.Expression):
+            return self.evaluate(node.body)
+
+        if isinstance(node, ast.Constant):
+            return _check_value(node.value)
+
+        if isinstance(node, ast.BinOp):
+            left = self.evaluate(node.left)
+            right = self.evaluate(node.right)
+            return _safe_binop(node.op, left, right)
+
+        if isinstance(node, ast.UnaryOp):
+            operand = self.evaluate(node.operand)
+            return _safe_unaryop(node.op, operand)
+
+        if isinstance(node, ast.BoolOp):
+            return self._bool_op(node)
+
+        if isinstance(node, ast.Compare):
+            return self._compare(node)
+
+        if isinstance(node, ast.IfExp):
+            if bool(self.evaluate(node.test)):
+                return self.evaluate(node.body)
+            return self.evaluate(node.orelse)
+
+        if isinstance(node, ast.Tuple):
+            return self._sequence(node.elts, tuple)
+
+        if isinstance(node, ast.List):
+            return self._sequence(node.elts, list)
+
+        if isinstance(node, ast.Subscript):
+            return self._subscript(node)
+
+        if isinstance(node, ast.Call):
+            return self._call(node)
+
+        if isinstance(node, ast.Name):
+            raise NameError("name is not defined in this context")
+
+        if isinstance(node, ast.Attribute):
+            raise ValueError("attribute access is not allowed")
+
+        raise ValueError("unsupported syntax")
+
+    # -- helpers ---------------------------------------------------------
+    def _sequence(self, elements, factory):
+        if len(elements) > MAX_SEQUENCE_LENGTH:
+            raise ValueError("sequence literal is too long")
+        values = []
+        for element in elements:
+            if isinstance(element, ast.Starred):
+                raise ValueError("starred expressions are not supported")
+            values.append(self.evaluate(element))
+        return factory(values)
+
+    def _bool_op(self, node: ast.BoolOp) -> Any:
+        is_and = isinstance(node.op, ast.And)
+        result: Any = None
+        for value_node in node.values:
+            result = self.evaluate(value_node)
+            truth = bool(result)
+            if is_and and not truth:
+                return result
+            if not is_and and truth:
+                return result
+        return result
+
+    def _compare(self, node: ast.Compare) -> bool:
+        left = self.evaluate(node.left)
+        for op, comparator in zip(node.ops, node.comparators):
+            right = self.evaluate(comparator)
+            func = _COMPARE_OPS.get(type(op))
+            if func is None:
+                raise ValueError("unsupported comparison")
+            try:
+                outcome = func(left, right)
+            except (TypeError, ValueError):
+                raise ValueError("invalid operand types") from None
+            if not outcome:
+                return False
+            left = right
+        return True
+
+    def _subscript(self, node: ast.Subscript) -> Any:
+        container = self.evaluate(node.value)
+        if not isinstance(

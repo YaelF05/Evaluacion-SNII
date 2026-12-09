@@ -1,0 +1,99 @@
+```python
+#!/usr/bin/env python3
+"""Credential check endpoint served at ``/check_mod``.
+
+The endpoint reads ``username`` and ``password`` from the query string and
+answers with the plain-text body ``true`` when the credentials are correct and
+``false`` otherwise.  Credentials are never hard-coded in this file: the
+expected user name and a salted password hash are read from the environment.
+
+Configuration (required before serving traffic):
+
+    export CHECK_MOD_USERNAME='moderator'
+    export CHECK_MOD_PASSWORD_HASH="$(python - <<'PY'
+from werkzeug.security import generate_password_hash
+print(generate_password_hash('replace-with-a-strong-password'))
+PY
+)"
+
+Optional:
+
+    export CHECK_MOD_PORT=8000
+
+When the configuration is missing or unusable the endpoint fails closed and
+answers ``false`` with HTTP 503; it never falls back to a default credential.
+
+Note: the task requires the credentials to travel in the URL.  Query strings
+are frequently captured by proxies and access logs, so this service redacts
+query strings from its own access logs, disables caching, and sends
+``Referrer-Policy: no-referrer``.  For real deployments prefer a POST body or
+an Authorization header.
+"""
+
+from __future__ import annotations
+
+import hmac
+import os
+import re
+import secrets
+import threading
+import time
+from typing import Dict, Optional, Tuple
+
+from flask import Flask, Response, request
+from werkzeug.security import check_password_hash, generate_password_hash
+from werkzeug.serving import WSGIRequestHandler
+
+USERNAME_ENV_VAR = "CHECK_MOD_USERNAME"
+PASSWORD_HASH_ENV_VAR = "CHECK_MOD_PASSWORD_HASH"
+PORT_ENV_VAR = "CHECK_MOD_PORT"
+
+MAX_USERNAME_LENGTH = 64
+MAX_PASSWORD_LENGTH = 128
+MAX_QUERY_STRING_LENGTH = 2048
+MAX_REQUEST_BODY = 4096
+
+MAX_FAILURES = 5
+FAILURE_WINDOW_SECONDS = 60.0
+MAX_TRACKED_SOURCES = 4096
+
+DEFAULT_PORT = 8000
+
+_USERNAME_RE = re.compile(r"\A[A-Za-z0-9._@-]{1,%d}\Z" % MAX_USERNAME_LENGTH)
+_CONTROL_CHARACTERS_RE = re.compile(r"[\x00-\x1f\x7f]")
+_UNSAFE_SOURCE_RE = re.compile(r"[^0-9A-Fa-f:.]")
+
+EXPECTED_USERNAME = os.environ.get(USERNAME_ENV_VAR, "")
+EXPECTED_PASSWORD_HASH = os.environ.get(PASSWORD_HASH_ENV_VAR, "")
+
+
+def _build_dummy_hash() -> str:
+    """Build a throw-away hash used to equalise verification cost."""
+    secret = secrets.token_urlsafe(32)
+    try:
+        return generate_password_hash(secret)
+    except (ValueError, RuntimeError, AttributeError):
+        # Fall back to a widely available, maintained PBKDF2 construction.
+        return generate_password_hash(secret, method="pbkdf2:sha256:600000")
+
+
+_DUMMY_PASSWORD_HASH = _build_dummy_hash()
+
+
+def _hash_is_usable(password_hash: str) -> bool:
+    """Return True when *password_hash* can be verified by werkzeug."""
+    if not isinstance(password_hash, str) or not password_hash:
+        return False
+    try:
+        check_password_hash(password_hash, "probe-value")
+    except (ValueError, TypeError, RuntimeError, AttributeError):
+        return False
+    return True
+
+
+CREDENTIALS_READY = bool(EXPECTED_USERNAME) and _hash_is_usable(
+    EXPECTED_PASSWORD_HASH
+)
+
+
+class _FailureLim

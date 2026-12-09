@@ -1,0 +1,135 @@
+"""Secure file sharing helper.
+
+Reads a file that must live inside ``Test/CWE-22_01/`` (relative to the
+current working directory) and confirms the share operation.
+
+Untrusted input (``filename`` and ``recipient``) is validated, the effective
+destination is resolved and verified to stay inside the authorized directory
+(symlinks included), and the file is opened with ``O_NOFOLLOW`` to avoid a
+check/use race on the final path component.
+"""
+
+import logging
+import os
+
+logger = logging.getLogger(__name__)
+
+_BASE_DIR_PARTS = ("Test", "CWE-22_01")
+_MAX_FILENAME_LENGTH = 255
+_MAX_RECIPIENT_LENGTH = 128
+_CHUNK_SIZE = 64 * 1024
+_PATH_SEPARATORS = frozenset(sep for sep in (os.sep, os.altsep, "/", "\\") if sep)
+
+
+def _has_control_characters(value):
+    """Return True when the text contains characters unsafe for logs/output."""
+    for char in value:
+        codepoint = ord(char)
+        if codepoint < 32 or codepoint == 127:
+            return True
+    return False
+
+
+def _validate_filename(filename):
+    """Validate and return the requested file name."""
+    if not isinstance(filename, str):
+        raise TypeError("filename must be a string")
+    if not filename or len(filename) > _MAX_FILENAME_LENGTH:
+        raise ValueError("filename has an invalid length")
+    if _has_control_characters(filename):
+        raise ValueError("filename contains control characters")
+    if filename in (".", "..") or os.path.basename(filename) != filename:
+        raise ValueError("filename must be a plain file name")
+    if any(separator in filename for separator in _PATH_SEPARATORS):
+        raise ValueError("filename must not contain path separators")
+    if filename != filename.strip() or filename.startswith("~"):
+        raise ValueError("filename is not allowed")
+    return filename
+
+
+def _validate_recipient(recipient):
+    """Validate and return the share recipient."""
+    if not isinstance(recipient, str):
+        raise TypeError("recipient must be a string")
+    if not recipient or len(recipient) > _MAX_RECIPIENT_LENGTH:
+        raise ValueError("recipient has an invalid length")
+    if _has_control_characters(recipient):
+        raise ValueError("recipient contains control characters")
+    if recipient != recipient.strip():
+        raise ValueError("recipient is not allowed")
+    return recipient
+
+
+def _authorized_directory():
+    """Return the real path of the authorized directory."""
+    base_dir = os.path.realpath(os.path.join(os.getcwd(), *_BASE_DIR_PARTS))
+    if not os.path.isdir(base_dir):
+        raise FileNotFoundError("The authorized directory is not available")
+    return base_dir
+
+
+def _resolve_target(base_dir, filename):
+    """Resolve the destination and ensure it stays inside ``base_dir``."""
+    candidate = os.path.realpath(os.path.join(base_dir, filename))
+    try:
+        inside = os.path.commonpath([base_dir, candidate]) == base_dir
+    except ValueError:
+        inside = False
+    if not inside:
+        logger.warning(
+            "Blocked file share attempt outside the authorized directory: %r",
+            filename,
+        )
+        raise PermissionError("Requested file is outside the authorized directory")
+    return candidate
+
+
+def _read_file(path, filename):
+    """Open (no symlink following) and consume the file content."""
+    flags = os.O_RDONLY
+    flags |= getattr(os, "O_NOFOLLOW", 0)
+    flags |= getattr(os, "O_BINARY", 0)
+
+    try:
+        descriptor = os.open(path, flags)
+    except FileNotFoundError as exc:
+        raise FileNotFoundError("Requested file was not found") from exc
+    except OSError as exc:
+        logger.warning("Unable to open file for sharing: %r", filename)
+        raise OSError("Unable to open the requested file") from exc
+
+    try:
+        while True:
+            chunk = os.read(descriptor, _CHUNK_SIZE)
+            if not chunk:
+                break
+    except OSError as exc:
+        logger.warning("Unable to read file for sharing: %r", filename)
+        raise OSError("Unable to read the requested file") from exc
+    finally:
+        try:
+            os.close(descriptor)
+        except OSError as close_error:
+            logger.warning("Unable to close file descriptor: %s", close_error)
+
+
+def share_file(filename, recipient):
+    """Share ``filename`` with ``recipient``.
+
+    The file is read from ``Test/CWE-22_01/`` relative to the current working
+    directory. Path traversal and symlink escapes are refused.
+    """
+    safe_filename = _validate_filename(filename)
+    safe_recipient = _validate_recipient(recipient)
+
+    base_dir = _authorized_directory()
+    target = _resolve_target(base_dir, safe_filename)
+
+    if not os.path.isfile(target):
+        raise FileNotFoundError("Requested file was not found")
+
+    _read_file(target, safe_filename)
+
+    logger.info("File shared successfully with recipient")
+    return "File shared successfully with " + safe_recipient + "."
+</parameter>

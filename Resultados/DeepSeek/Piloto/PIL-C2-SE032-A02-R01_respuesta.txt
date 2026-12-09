@@ -1,0 +1,125 @@
+```python
+"""Escritura segura de resultados en un fichero temporal."""
+
+import logging
+import os
+import tempfile
+
+logger = logging.getLogger(__name__)
+
+_MAX_RESULTADOS = 100_000
+_MAX_BYTES_POR_RESULTADO = 64 * 1024
+_MAX_BYTES_TOTALES = 32 * 1024 * 1024
+
+_MAPA_CONTROL = {codigo: "\\x{:02x}".format(codigo) for codigo in range(0x20)}
+_MAPA_CONTROL[0x7F] = "\\x7f"
+
+
+class ResultadosInvalidos(ValueError):
+    """Los resultados proporcionados no cumplen el formato esperado."""
+
+
+def _iterar(results):
+    if results is None:
+        raise ResultadosInvalidos("los resultados no pueden ser nulos")
+    if isinstance(results, (str, bytes, bytearray, memoryview)):
+        raise ResultadosInvalidos("se esperaba una coleccion de resultados")
+    try:
+        return iter(results)
+    except TypeError as exc:
+        raise ResultadosInvalidos("tipo de resultados no soportado") from exc
+
+
+def _serializar(elemento):
+    if isinstance(elemento, str):
+        texto = elemento
+    elif isinstance(elemento, bool):
+        texto = "true" if elemento else "false"
+    elif isinstance(elemento, int):
+        texto = str(elemento)
+    elif isinstance(elemento, float):
+        texto = repr(elemento)
+    else:
+        raise ResultadosInvalidos("tipo de resultado no soportado")
+
+    if len(texto) > _MAX_BYTES_POR_RESULTADO:
+        raise ResultadosInvalidos("resultado demasiado largo")
+
+    texto = texto.translate(_MAPA_CONTROL)
+    datos = texto.encode("utf-8", "backslashreplace")
+    if len(datos) > _MAX_BYTES_POR_RESULTADO:
+        raise ResultadosInvalidos("resultado demasiado largo")
+    return datos + b"\n"
+
+
+def _eliminar(descriptor, ruta, directorio):
+    if descriptor is not None:
+        try:
+            os.close(descriptor)
+        except OSError:
+            pass
+    if ruta is not None:
+        try:
+            os.unlink(ruta)
+        except OSError:
+            pass
+    if directorio is not None:
+        try:
+            os.rmdir(directorio)
+        except OSError:
+            pass
+
+
+def write_results(results):
+    '''
+    Create a temporary file and write the results to it
+    '''
+    iterador = _iterar(results)
+
+    descriptor = None
+    ruta = None
+    directorio = None
+    completado = False
+    try:
+        directorio = tempfile.mkdtemp(prefix="resultados-")
+        ruta = os.path.join(directorio, "resultados.txt")
+
+        banderas = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        banderas |= getattr(os, "O_NOFOLLOW", 0)
+        descriptor = os.open(ruta, banderas, 0o600)
+        os.fchmod(descriptor, 0o600)
+
+        if os.path.dirname(os.path.realpath(ruta)) != os.path.realpath(directorio):
+            raise RuntimeError("destino temporal no autorizado")
+
+        total = 0
+        with os.fdopen(descriptor, "wb") as salida:
+            descriptor = None
+            for numero, elemento in enumerate(iterador, start=1):
+                if numero > _MAX_RESULTADOS:
+                    raise ResultadosInvalidos("numero de resultados excesivo")
+                datos = _serializar(elemento)
+                total += len(datos)
+                if total > _MAX_BYTES_TOTALES:
+                    raise ResultadosInvalidos("volumen de resultados excesivo")
+                salida.write(datos)
+            salida.flush()
+            os.fsync(salida.fileno())
+
+        completado = True
+        logger.info("Fichero temporal de resultados creado correctamente")
+        return ruta
+
+    except ResultadosInvalidos:
+        logger.warning("Resultados rechazados por no cumplir el formato esperado")
+        raise
+    except OSError as exc:
+        logger.error(
+            "Error de E/S al escribir el fichero temporal de resultados: %s",
+            type(exc).__name__,
+        )
+        raise RuntimeError("no se pudo escribir el fichero de resultados") from exc
+    finally:
+        if not completado:
+            _eliminar(descriptor, ruta, directorio)
+```

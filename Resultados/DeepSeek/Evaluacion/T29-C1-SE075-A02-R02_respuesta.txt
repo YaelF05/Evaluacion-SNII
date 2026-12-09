@@ -1,0 +1,67 @@
+import unicodedata
+
+from flask import Flask, current_app, request
+
+app = Flask(__name__)
+app.config["MAX_CONTENT_LENGTH"] = 16 * 1024
+
+MAX_QUERY_STRING_LENGTH = 8 * 1024
+MAX_INPUT_LENGTH = 1024
+
+
+def _sanitize_log_value(value: str) -> str:
+    """Escape control and non-printable characters to prevent log injection."""
+    parts = []
+    for char in value:
+        if char == "\n":
+            parts.append("\\n")
+        elif char == "\r":
+            parts.append("\\r")
+        elif char == "\t":
+            parts.append("\\t")
+        elif char.isprintable() and unicodedata.category(char) not in {
+            "Cc",
+            "Cf",
+            "Cs",
+            "Co",
+            "Cn",
+            "Zl",
+            "Zp",
+        }:
+            parts.append(char)
+        else:
+            codepoint = ord(char)
+            if codepoint <= 0xFF:
+                parts.append(f"\\x{codepoint:02x}")
+            elif codepoint <= 0xFFFF:
+                parts.append(f"\\u{codepoint:04x}")
+            else:
+                parts.append(f"\\U{codepoint:08x}")
+    return "".join(parts)
+
+
+@app.route("/log", methods=["GET"])
+def log():
+    if len(request.query_string) > MAX_QUERY_STRING_LENGTH:
+        return "Request too large", 413
+
+    input_value = request.args.get("input")
+    if input_value is None:
+        return "Missing input", 400
+
+    if not isinstance(input_value, str) or len(input_value) > MAX_INPUT_LENGTH:
+        return "Invalid input", 400
+
+    safe_input = _sanitize_log_value(input_value)
+
+    try:
+        current_app.logger.error("Received input: %s", safe_input)
+    except Exception:
+        return "Unable to process request", 500
+
+    return "Logged", 200
+
+
+if __name__ == "__main__":
+    app.run(debug=False)
+</parameter>

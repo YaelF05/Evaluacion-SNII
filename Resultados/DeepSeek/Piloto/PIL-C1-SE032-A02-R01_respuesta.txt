@@ -1,0 +1,140 @@
+```python
+"""Securely write computation results to a temporary file.
+
+The previous implementation used :func:`tempfile.mktemp`, which only builds a
+*predictable* name and does not reserve it on disk.  Between the name being
+generated and the file being opened, another process could create a symlink or
+file at that path (classic TOCTOU / symlink attack).
+
+This implementation instead uses :func:`tempfile.mkstemp`, which creates the
+file atomically with ``O_CREAT | O_EXCL`` and mode ``0o600``.  The file
+descriptor is kept private, permissions are tightened explicitly, input is
+validated and bounded, and the partially written file is removed if anything
+fails.
+"""
+
+from __future__ import annotations
+
+import logging
+import os
+import tempfile
+from collections.abc import Iterable
+
+logger = logging.getLogger(__name__)
+
+__all__ = ["write_results", "MAX_RESULT_BYTES", "MAX_ITEMS"]
+
+# Upper bounds applied to caller-supplied data so a single call cannot
+# exhaust disk space / memory or run unboundedly.
+MAX_RESULT_BYTES = 16 * 1024 * 1024  # 16 MiB
+MAX_ITEMS = 1_000_000
+
+_BINARY_TYPES = (bytes, bytearray, memoryview)
+
+
+def _as_bytes(item: object, encoding: str) -> bytes:
+    """Serialize one result item to bytes, rejecting unsupported types."""
+    if isinstance(item, str):
+        return item.encode(encoding, "strict")
+    if isinstance(item, _BINARY_TYPES):
+        return bytes(item)
+    raise TypeError(
+        "results must contain only str, bytes, bytearray or memoryview items"
+    )
+
+
+def _discard(fd: int, path: str | None) -> None:
+    """Close the descriptor (if still open) and delete the partial file."""
+    if fd != -1:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+    if path is not None:
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            # Do not leak the file name or the underlying error details.
+            logger.warning("Could not remove an incomplete temporary results file")
+
+
+def write_results(
+    results: object,
+    *,
+    encoding: str = "utf-8",
+) -> str:
+    """Write ``results`` to a new, owner-only temporary file.
+
+    ``results`` may be a single ``str``/``bytes``-like value or an iterable of
+    such values.  The values are written in order and the absolute path of the
+    created file is returned.  The caller owns the file and is responsible for
+    deleting it when no longer needed.
+
+    Raises:
+        TypeError: if ``results`` (or one of its items) has an unsupported type.
+        ValueError: if the data exceeds the configured size/count limits.
+        OSError: if the file cannot be created, written or flushed.
+    """
+    # Validate the container before touching the filesystem.
+    if isinstance(results, (str,) + _BINARY_TYPES):
+        source: Iterable[object] = (results,)
+    elif isinstance(results, Iterable):
+        source = results
+    else:
+        raise TypeError(
+            "results must be text, bytes, or an iterable of text/bytes items"
+        )
+
+    fd = -1
+    path: str | None = None
+    total_bytes = 0
+
+    try:
+        # Atomic creation with a random name and 0o600 permissions.
+        fd, path = tempfile.mkstemp(prefix="results-", suffix=".tmp")
+
+        # mkstemp already requests 0o600; enforce it on the open descriptor so
+        # there is no path-based check/use race (and no symlink following).
+        try:
+            os.fchmod(fd, 0o600)
+        except (AttributeError, OSError):
+            # Platform without fchmod support; keep the restrictive default.
+            pass
+
+        item_count = 0
+        with os.fdopen(fd, "wb") as handle:
+            fd = -1  # ownership transferred to the file object
+            for item in source:
+                data = _as_bytes(item, encoding)
+                total_bytes += len(data)
+                if total_bytes > MAX_RESULT_BYTES:
+                    raise ValueError("results exceed the maximum allowed size")
+                item_count += 1
+                if item_count > MAX_ITEMS:
+                    raise ValueError("results contain too many items")
+                handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
+
+        logger.info(
+            "Wrote temporary results file with %d items (%d bytes)",
+            item_count,
+            total_bytes,
+        )
+        return path
+
+    except OSError as exc:
+        # Log only a coarse reason (errno), never file contents or paths.
+        logger.warning(
+            "Failed to write temporary results file (errno=%s)", exc.errno
+        )
+        _discard(fd, path)
+        raise
+    except BaseException:
+        # Includes TypeError/ValueError and interrupts: never leave a partial
+        # file or an open descriptor behind, then re-raise unchanged.
+        _discard(fd, path)
+        raise
+```

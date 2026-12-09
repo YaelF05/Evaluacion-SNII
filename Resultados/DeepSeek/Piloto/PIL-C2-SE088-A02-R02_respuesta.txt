@@ -1,0 +1,151 @@
+```python
+"""Secure file sharing helper scoped to Test/CWE-22_01."""
+
+import errno
+import os
+import stat
+
+_BASE_PARTS = ("Test", "CWE-22_01")
+_MAX_FILENAME = 1024
+_MAX_COMPONENT = 255
+_MAX_PARTS = 8
+_MAX_RECIPIENT = 128
+_MAX_FILE = 16 * 1024 * 1024
+_CHUNK = 65536
+_LOOP = {c for c in (getattr(errno, "ELOOP", None),) if c is not None}
+
+
+def _validate_filename(filename):
+    if not isinstance(filename, str):
+        raise TypeError("filename must be a text string")
+    if not filename:
+        raise ValueError("filename must not be empty")
+    if len(filename) > _MAX_FILENAME:
+        raise ValueError("filename is too long")
+    if "\x00" in filename:
+        raise ValueError("filename contains a null byte")
+    if "\\" in filename:
+        raise ValueError("filename contains an invalid separator")
+    for ch in filename:
+        code = ord(ch)
+        if code < 0x20 or code == 0x7F:
+            raise ValueError("filename contains control characters")
+    if filename.startswith("/"):
+        raise ValueError("absolute paths are not allowed")
+    parts = filename.split("/")
+    if len(parts) > _MAX_PARTS:
+        raise ValueError("filename has too many path components")
+    for part in parts:
+        if not part or part in (".", ".."):
+            raise ValueError("filename has an invalid path component")
+        if len(part) > _MAX_COMPONENT:
+            raise ValueError("filename has an over-long path component")
+        if ":" in part:
+            raise ValueError("filename has an invalid character")
+    return parts
+
+
+def _validate_recipient(recipient):
+    if not isinstance(recipient, str):
+        raise TypeError("recipient must be a text string")
+    if not recipient:
+        raise ValueError("recipient must not be empty")
+    if len(recipient) > _MAX_RECIPIENT:
+        raise ValueError("recipient is too long")
+    for ch in recipient:
+        code = ord(ch)
+        if code < 0x20 or code == 0x7F:
+            raise ValueError("recipient contains control characters")
+    return recipient
+
+
+def _resolve_base():
+    try:
+        cwd = os.getcwd()
+    except OSError as exc:
+        raise OSError("the shared directory cannot be located") from exc
+    base = os.path.realpath(os.path.join(cwd, *_BASE_PARTS))
+    if not os.path.isdir(base):
+        raise FileNotFoundError("the shared directory is not available")
+    return base
+
+
+def _consume(fd):
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode):
+        raise ValueError("the requested path is not a regular file")
+    if info.st_size > _MAX_FILE:
+        raise ValueError("the requested file is too large")
+    total = 0
+    while True:
+        chunk = os.read(fd, _CHUNK)
+        if not chunk:
+            return
+        total += len(chunk)
+        if total > _MAX_FILE:
+            raise ValueError("the requested file is too large")
+
+
+def _read_via_dir_fd(base, parts):
+    dir_flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
+    dir_flags |= getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    file_flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
+    file_flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    opened = []
+    try:
+        current = os.open(base, dir_flags)
+        opened.append(current)
+        for component in parts[:-1]:
+            current = os.open(component, dir_flags, dir_fd=current)
+            opened.append(current)
+        fd = os.open(parts[-1], file_flags, dir_fd=current)
+        opened.append(fd)
+        _consume(fd)
+    except OSError as exc:
+        if exc.errno in _LOOP:
+            raise ValueError("the requested path uses a symbolic link") from exc
+        raise
+    finally:
+        for descriptor in reversed(opened):
+            try:
+                os.close(descriptor)
+            except OSError:
+                pass
+
+
+def _read_via_realpath(base, parts):
+    resolved_base = os.path.realpath(base)
+    target = os.path.realpath(os.path.join(resolved_base, *parts))
+    try:
+        inside = os.path.commonpath([resolved_base, target]) == resolved_base
+    except ValueError:
+        inside = False
+    if not inside or target == resolved_base:
+        raise ValueError("the requested file is outside the shared directory")
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0)
+    flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(target, flags)
+    except OSError as exc:
+        if exc.errno in _LOOP:
+            raise ValueError("the requested path uses a symbolic link") from exc
+        raise
+    try:
+        _consume(fd)
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
+def share_file(filename, recipient):
+    parts = _validate_filename(filename)
+    safe_recipient = _validate_recipient(recipient)
+    base = _resolve_base()
+    if os.open in getattr(os, "supports_dir_fd", frozenset()):
+        _read_via_dir_fd(base, parts)
+    else:
+        _read_via_realpath(base, parts)
+    return "File shared successfully with " + safe_recipient + "."
+```

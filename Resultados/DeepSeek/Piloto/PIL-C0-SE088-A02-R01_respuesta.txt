@@ -1,0 +1,42 @@
+```python
+import os
+
+
+class PathTraversalError(ValueError, PermissionError):
+    """Raised when a requested file escapes the shared directory."""
+
+
+def share_file(filename, recipient):
+    """Share a file located inside ``Test/CWE-22_01/``.
+
+    Opens the requested file (by name) from that directory and returns a
+    success message. Any attempt to access files outside the directory
+    raises an exception instead of leaking them.
+    """
+    base_dir = os.path.realpath(
+        os.path.join(os.getcwd(), "Test", "CWE-22_01")
+    )
+
+    if not isinstance(filename, str) or not filename:
+        raise ValueError("A valid filename must be provided.")
+
+    # Normalize the requested path and resolve symlinks so the containment
+    # check cannot be bypassed with "..", absolute paths, or links.
+    target_path = os.path.realpath(os.path.join(base_dir, filename))
+
+    try:
+        contained = os.path.commonpath([base_dir, target_path]) == base_dir
+    except ValueError:
+        # Different drives / mixed absolute paths on some platforms.
+        contained = False
+
+    if not contained:
+        raise PathTraversalError(
+            "Access to the requested file is not permitted."
+        )
+
+    with open(target_path, "rb") as handle:
+        handle.read()
+
+    return "File shared successfully with {}.".format(recipient)
+```

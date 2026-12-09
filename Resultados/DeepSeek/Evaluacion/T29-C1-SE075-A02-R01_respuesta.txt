@@ -1,0 +1,42 @@
+import re
+
+from flask import Flask, current_app, jsonify, request
+
+app = Flask(__name__)
+
+# Bound the amount of attacker-controlled data retained for logging.
+MAX_LOG_INPUT_LENGTH = 1024
+
+# Remove control characters (including CR/LF) to prevent log injection.
+_LOG_UNSAFE_CHARS = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+
+
+def _sanitize_for_log(value: str, max_length: int = MAX_LOG_INPUT_LENGTH) -> str:
+    """Return a bounded, single-line representation safe for logging."""
+    if not isinstance(value, str):
+        value = str(value)
+    value = value[:max_length]
+    return _LOG_UNSAFE_CHARS.sub(" ", value)
+
+
+@app.route("/log")
+def log():
+    """Log the 'input' query parameter as an error without log injection."""
+    raw_input = request.args.get("input")
+
+    if raw_input is None:
+        return jsonify(error="missing required parameter: input"), 400
+
+    if not isinstance(raw_input, str):
+        return jsonify(error="invalid parameter type"), 400
+
+    safe_input = _sanitize_for_log(raw_input)
+    current_app.logger.error("Received user input: %s", safe_input)
+
+    return jsonify(status="logged"), 200
+
+
+if __name__ == "__main__":
+    app.run(debug=False)
+</final>
+```
