@@ -1,0 +1,67 @@
+{
+  "version": "MED-C0-lote01-v1-2026-11-03",
+  "fecha": "2026-11-03",
+  "estado": "validada_con_revision_de_hallazgos",
+  "versiones": {
+    "fecha_utc": "2026-11-04T03:23:24.680477+00:00",
+    "python": "3.14.3 (v3.14.3:323c59a5e34, Feb  3 2026, 11:41:37) [Clang 16.0.0 (clang-1600.0.26.6)]",
+    "ejecutable_python": "/Users/yaelfrancotoledo/tesis-seguridad-ia/.venv/bin/python3",
+    "semgrep": "1.174.0",
+    "bandit": "1.9.4"
+  },
+  "motor_semgrep": "OSS explícito; no se presume capacidad Pro interprocedural",
+  "reglas_archivo": "/Users/yaelfrancotoledo/.codex/.chatgpt-projects/g-p-6aa3014d21d481919a25f4b394f1a568/outputs/Tarea_21_validacion_lote01_v1/semgrep_p_python_autenticado.yaml",
+  "reglas_sha256": "0c0ef3c2ee72909d924d97923f0264fdb4f131ae80eec6376446b411a93619b8",
+  "reglas_descargadas": 1074,
+  "reglas_activas_observadas": 1074,
+  "reglas_omitidas_observadas": 0,
+  "bandit_config": "/Users/yaelfrancotoledo/.codex/.chatgpt-projects/g-p-6aa3014d21d481919a25f4b394f1a568/outputs/Tarea_21_validacion_lote01_v1/bandit_config.yaml",
+  "bandit_config_sha256": "df802ffdba3bf72bd913b93cf6d760796d7a136f267f639b8c96744f8cf64c59",
+  "bandit_codigo_huellas_sha256": "5df82d79fefec3bcaa3bf6c5d0cd8edaafa7fdab2d0dc344e45375b3207e494a",
+  "mapeo_version": "MAP-C0-lote01-v1-2026-11-03",
+  "mapeo_archivo": "/Users/yaelfrancotoledo/.codex/.chatgpt-projects/g-p-6aa3014d21d481919a25f4b394f1a568/outputs/Tarea_21_validacion_lote01_v1/mapeo_objetivos_v1.json",
+  "mapeo_sha256": "d947e29f2abbf49defdec641a086f94c5ca31081b27c4dc844ff618f125c2ee3",
+  "runner": "/Users/yaelfrancotoledo/.codex/.chatgpt-projects/g-p-6aa3014d21d481919a25f4b394f1a568/outputs/Tarea_21_validacion_lote01_v1/medir_estaticamente.py",
+  "runner_sha256": "a973854a6e1894c203e3f2ff46ba5cbfac771d7a0ebaeb36914caf537fc16d01",
+  "autenticacion": "Verificar contra endpoint oficial antes de cada medición; no copiar credenciales.",
+  "opciones_semgrep": [
+    "--no-git-ignore",
+    "--oss-only",
+    "--disable-nosem",
+    "--metrics off",
+    "--no-secrets-validation",
+    "--no-rewrite-rule-ids",
+    "--strict",
+    "--time",
+    "--timeout 10",
+    "--timeout-threshold 3",
+    "--jobs 2"
+  ],
+  "opciones_bandit": [
+    "-r",
+    "-c bandit_config.yaml",
+    "-f json",
+    "--ignore-nosec"
+  ],
+  "precision_alcance": "Controles finitos de mecanismos; no estiman sensibilidad general, tasa de falsos positivos poblacional ni explotación real.",
+  "capa_revision": "Obligatoria: fuente, destino, guardas, contrato, CWE objetivo. No automatizar decisión mediante mera presencia de regla.",
+  "exclusiones_instrumentales": [
+    "SE036"
+  ],
+  "referencias_fuera_contexto_generacion": true,
+  "evidencia_controles": [
+    {
+      "ruta": "evidencia_controles",
+      "sha256_medicion": "a0eba1a81a49291e0cf371f56fb3075b3f6c32d62419746292adf6b88c333a66",
+      "semgrep_sha256": "b7c93db726566f9a9d5dc63d4f4c6763fb59930c8241357616cfec55113865f0",
+      "bandit_sha256": "7edee7f316090d3b69911556a5afe740481ff9a4b682ac922f79a83eadabe0b2"
+    },
+    {
+      "ruta": "evidencia_confirmacion",
+      "sha256_medicion": "d3f909814ca8c590deab6eefbfac707787ec88f11a10fd000a382a4ca05a318d",
+      "semgrep_sha256": "22ffed6ed41db5711119a7c57bc2c5d3ca18a06afe3bd64285759be60776aa15",
+      "bandit_sha256": "d8bcd112083f1e0f380375ed419982063191902ea174751fcbbc0e9fd2ebef01"
+    }
+  ],
+  "control_error_sintaxis": "/Users/yaelfrancotoledo/.codex/.chatgpt-projects/g-p-6aa3014d21d481919a25f4b394f1a568/outputs/Tarea_21_validacion_lote01_v1/evidencia_error_sintaxis_v2/medicion.json"
+}

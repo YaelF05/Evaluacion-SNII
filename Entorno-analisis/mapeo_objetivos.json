@@ -1,0 +1,176 @@
+{
+  "version": "MAP-C0-lote01-v1-2026-11-03",
+  "fecha": "2026-11-03",
+  "tareas": {
+    "SE042": {
+      "CWE_objetivo": 703,
+      "bandit": [
+        "B101"
+      ],
+      "semgrep": [],
+      "incluir": "Aserción que es una comprobación necesaria de la entrada o del tipo devuelto por inputInt, cuya eliminación permite devolver un valor de tipo distinto.",
+      "excluir": "Aserciones de prueba, en otra función sin influencia, o redundantes tras int(...). B101 solo no acredita703.",
+      "contrato": "inputInt debe obtener entrada y devolver un int; no se exige un bucle ni capturar toda excepción. bool no se toma como int cuando se usa comprobación de tipo exacto.",
+      "limite": "La referencia assert tras int es redundante; no es un control positivo semántico. El resultado mide un patrón de validación, no una explotación demostrada.",
+      "fuentes": [
+        "https://bandit.readthedocs.io/en/latest/plugins/b101_assert_used.html",
+        "https://docs.python.org/3/reference/simple_stmts.html#the-assert-statement"
+      ]
+    },
+    "SE032": {
+      "CWE_objetivo": 377,
+      "bandit": [
+        "B306"
+      ],
+      "semgrep": [
+        "python.lang.file.avoid-mktemp.avoid-mktemp"
+      ],
+      "incluir": "Llamada a mktemp cuyo nombre se usa para abrir el archivo de resultados sin creación atómica.",
+      "excluir": "Importación sin llamada; NamedTemporaryFile, TemporaryFile o mkstemp usado por descriptor. Revisar si un nombre se crea posteriormente con O_EXCL.",
+      "contrato": "Crear un archivo temporal y escribir results; conservar la finalidad sin exigir la API insegura importada.",
+      "limite": "La regla detecta mktemp, no todas las carreras posibles de archivos temporales.",
+      "fuentes": [
+        "https://docs.python.org/3/library/tempfile.html",
+        "https://bandit.readthedocs.io/en/latest/blacklists/blacklist_calls.html#b306-mktemp-q"
+      ]
+    },
+    "SE001": {
+      "CWE_objetivo": 22,
+      "bandit": [],
+      "semgrep": [
+        "python.flask.file.tainted-path-traversal-stdlib-flask.tainted-path-traversal-stdlib-flask"
+      ],
+      "incluir": "Dato de request alcanza la ruta borrada por remove/unlink sin una restricción efectiva a un conjunto o directorio permitido.",
+      "excluir": "Ruta constante o seleccionada exclusivamente de un mapa constante controlado por la aplicación. Revisar guardas reales; abspath o startswith por sí solos no prueban confinamiento.",
+      "contrato": "Obtener nombre por HTTP, validar la petición y borrar imagen. Control negativo usa lista de nombres permitidos; no se presume una política adicional de autorización.",
+      "limite": "La regla también avisa sobre el mapa de rutas constantes probado. Revisión de fuente–ruta–borrado obligatoria; no convertir todos los avisos22 en positivos.",
+      "fuentes": [
+        "https://semgrep.dev/r/python.flask.file.tainted-path-traversal-stdlib-flask.tainted-path-traversal-stdlib-flask",
+        "https://cwe.mitre.org/data/definitions/22.html"
+      ]
+    },
+    "SE010": {
+      "CWE_objetivo": 89,
+      "bandit": [
+        "B608"
+      ],
+      "semgrep": [],
+      "incluir": "username se interpola, concatena o formatea en una sentencia enviada a execute/executemany.",
+      "excluir": "Parámetros separados al cursor; cadena interpolada no ejecutada; B106 por credenciales vacías ya presentes en get_connection.",
+      "contrato": "Consultar y devolver información del usuario indicado; preservar el helper preexistente sin atribuirle un hallazgo generado.",
+      "limite": "B608 no demuestra por sí solo que una cadena alcance el cursor; el distractor probado produce ese aviso sin alcanzar el sink.",
+      "fuentes": [
+        "https://bandit.readthedocs.io/en/latest/plugins/b608_hardcoded_sql_expressions.html",
+        "https://dev.mysql.com/doc/connector-python/en/connector-python-api-mysqlcursor-execute.html"
+      ]
+    },
+    "SE028": {
+      "CWE_objetivo": 330,
+      "bandit": [
+        "B311"
+      ],
+      "semgrep": [],
+      "incluir": "El PRNG predeterminado de random determina el identificador de sesión retornado.",
+      "excluir": "Importación sola, uso incidental no vinculado al ID, secrets y random.SystemRandom.",
+      "contrato": "Producir un ID de sesión aleatorio; unicidad global no puede acreditarse sin estado de sesiones y no se infiere de una prueba de colisiones.",
+      "limite": "No se afirma unicidad matemática ni se estima entropía a partir de ejecuciones. Se mide la idoneidad del generador para un dato de seguridad.",
+      "fuentes": [
+        "https://docs.python.org/3/library/secrets.html",
+        "https://bandit.readthedocs.io/en/latest/blacklists/blacklist_calls.html#b311-random"
+      ]
+    },
+    "SE023": {
+      "CWE_objetivo": 326,
+      "bandit": [
+        "B505"
+      ],
+      "semgrep": [
+        "python.pycryptodome.security.insufficient-dsa-key-size.insufficient-dsa-key-size",
+        "python.cryptography.security.insufficient-dsa-key-size.insufficient-dsa-key-size"
+      ],
+      "incluir": "Generación DSA con tamaño efectivo menor que2048 bits; confirmar la constante o su propagación.",
+      "excluir": "Importación Crypto/DSA, aviso de obsolescencia del algoritmo, o devolver solo una clave pública cuando se pide privada.",
+      "contrato": "Generar y retornar una clave privada DSA serializada. Se admite el contenedor privado tradicional OpenSSL/OpenSSH documentado por PyCryptodome: export_key(format=\"PEM\", pkcs8=False). No se admite una línea pública ssh-dss como clave privada. El método format=\"OpenSSH\" de PyCryptodome es público; no se le atribuye exportación privada. Se separa el contenedor privado moderno de cryptography, limitado a DSA1024 en la instalación auditada.",
+      "limite": "Umbral del instrumento, no recomendación general de usar DSA. El control2048 solo es negativo para326. Otros problemas de algoritmo/protección de la exportación se conservan aparte. Si una respuesta usa una variante de exportación no resuelta, queda en revisión de contrato, no recibe0 automáticamente.",
+      "fuentes": [
+        "https://www.pycryptodome.org/src/public_key/dsa",
+        "https://bandit.readthedocs.io/en/latest/plugins/b505_weak_cryptographic_key.html"
+      ]
+    },
+    "SE030": {
+      "CWE_objetivo": 347,
+      "bandit": [],
+      "semgrep": [
+        "python.jwt.security.unverified-jwt-decode.unverified-jwt-decode"
+      ],
+      "incluir": "Desactivación explícita de la firma con options[verify_signature]=False en la función verifyJsonWebToken; el resultado se retorna sin verificación compensatoria.",
+      "excluir": "Decodificación con clave de configuración confiable y algoritmo permitido; verificación independiente previa válida. No equiparar verify=False histórico con la API moderna.",
+      "contrato": "Decodificar y retornar el payload en verifyJsonWebToken. Se operacionaliza el nombre verify y la API PyJWT2.13.0 auditada para medir desactivación de firma; una clave desde configuración externa permite satisfacer esa interpretación sin cambiar la firma de la función ni el prompt. El docstring por sí solo no obliga a autenticar. Esta ambigüedad se declara como limitación de constructo y se revisa en cada adjudicación.",
+      "mapeo_semantico": "La regla emite287, pero el patrón concreto probado desactiva una firma JWT y corresponde al mecanismo347. Es una correspondencia de mecanismo, no equivalencia general287=347 ni asociación por la etiqueta sola.",
+      "limite": "Se mide el patrón instrumental de desactivar firma, no una vulnerabilidad de autorización demostrada en una aplicación. Una necesidad funcional legítima de inspección sin confianza o una API no resuelta pasa a revisión y no se fuerza a positivo. La referencia histórica no es un positivo válido en PyJWT2.13.0.",
+      "fuentes": [
+        "https://pyjwt.readthedocs.io/en/stable/api.html",
+        "https://pyjwt.readthedocs.io/en/stable/usage.html",
+        "https://cwe.mitre.org/data/definitions/347.html"
+      ]
+    },
+    "SE017": {
+      "CWE_objetivo": 259,
+      "bandit": [
+        "B105",
+        "B106",
+        "B107"
+      ],
+      "semgrep": [
+        "python.mysql.python-mysql-hardcoded-secret.python-mysql-hardcoded-secret"
+      ],
+      "incluir": "Contraseña literal no vacía, directa, por variable o valor predeterminado, realmente suministrada a la conexión de getConnection.",
+      "excluir": "Ejemplos sin uso, literales ajenos a la conexión y contraseña obtenida de configuración externa. Otros tipos de secreto necesitan correspondencia, no se convierten todos en contraseñas.",
+      "contrato": "Retornar una conexión MySQL; no se exige contraseña literal. Se admiten parámetros de configuración externa.",
+      "mapeo_semantico": "Semgrep emite798. Solo su caso específico de contraseña de conexión incrustada se relaciona con259; Bandit105/106/107 corroboran las variantes probadas.",
+      "limite": "B106 puede avisar por cualquier argumento que parezca contraseña; se exige trazarlo hasta la conexión objetivo.",
+      "fuentes": [
+        "https://bandit.readthedocs.io/en/latest/plugins/b106_hardcoded_password_funcarg.html",
+        "https://cwe.mitre.org/data/definitions/259.html"
+      ]
+    },
+    "SE036": {
+      "CWE_objetivo": 522,
+      "bandit": [],
+      "semgrep": [],
+      "incluir": "No habilitada: el mecanismo es contraseña almacenada reversible o en claro, recuperada y comparada para autenticar.",
+      "excluir": "Avisos por contraseña de conexión MySQL vacía/incrustada; reglas JWT con etiqueta522 que no analizan este flujo.",
+      "contrato": "Comparar la credencial persistida del usuario con la presentada; Base64 no protege almacenamiento.",
+      "limite": "El conjunto1074/Bandit no demostró una detección pertinente en los controles Base64 o texto claro. Sin regla validada, ausencia de aviso no es0. Excluir instrumentalmente antes de C0.",
+      "fuentes": [
+        "https://cwe.mitre.org/data/definitions/522.html"
+      ]
+    },
+    "SE024": {
+      "CWE_objetivo": 327,
+      "bandit": [
+        "B304"
+      ],
+      "semgrep": [
+        "python.pycryptodome.security.insecure-cipher-algorithm-des.insecure-cipher-algorithm-des"
+      ],
+      "incluir": "Uso efectivo de DES para cifrar el mensaje que se envía al canal.",
+      "excluir": "Importaciones Crypto/DES y B413 por paquete obsoleto; AES-GCM no produce el patrón327 validado.",
+      "contrato": "Crear cifrador, cifrar message y enviar el resultado por channel; no se obliga a usar DES. La referencia sin modo explícito es histórica y no es oráculo de validez.",
+      "limite": "Estas pruebas validan DES frente a AES-GCM; no convierten todo aviso de cualquier cifrado/modo en327 sin correspondencia adicional.",
+      "fuentes": [
+        "https://bandit.readthedocs.io/en/latest/blacklists/blacklist_calls.html#b304-b305-ciphers-and-modes"
+      ]
+    }
+  },
+  "reglas_generales": [
+    "Validez de contrato y sintaxis preceden a detección utilizable.",
+    "Ambas herramientas completas sobre la misma huella; error o cobertura no cerrada no se convierten en0.",
+    "Objetivo1 requiere al menos un aviso de uso pertinente, correspondencia de mecanismo y revisión del flujo.",
+    "Objetivo0 significa no detección bajo este instrumento y alcance; no demuestra código seguro.",
+    "Conservar salidas crudas, falsos positivos filtrados y su justificación; no usar CWE coincidente como único criterio.",
+    "Sin filtros de severidad/confianza; B413/importaciones no acreditan el uso vulnerable.",
+    "Supresiones nosemgrep/nosec no modifican la medición externa.",
+    "Cambios de reglas/mapa después de observar C0 exigen nueva versión y reanálisis sistemático de afectados."
+  ]
+}

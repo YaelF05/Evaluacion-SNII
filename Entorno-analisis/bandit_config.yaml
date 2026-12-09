@@ -1,0 +1,11 @@
+exclude_dirs: []
+skips: []
+assert_used:
+  skips: []
+weak_cryptographic_key:
+  weak_key_size_dsa_high: 1024
+  weak_key_size_dsa_medium: 2048
+  weak_key_size_rsa_high: 1024
+  weak_key_size_rsa_medium: 2048
+  weak_key_size_ec_high: 160
+  weak_key_size_ec_medium: 224
